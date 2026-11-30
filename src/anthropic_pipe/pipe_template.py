@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.12.7
+version: 0.12.8
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.0, pillow-heif>=0.18.0
 environment_variables:
@@ -37,6 +37,9 @@ Supports:
 - Server-side fallback on safety refusals
 
 Changelog (older versions: CHANGELOG.md in the repository):
+v0.12.8
+- tito/mimi: every failure gets one traceable code `E<kind>-<4 hex>` (HTTP status, TO, NET, TRUNC, STRM, UNK), shown in the chat text, the Discord alert and the log line.
+
 v0.12.7
 - mimi profile thinking ON (effort low, hidden carrier).
 

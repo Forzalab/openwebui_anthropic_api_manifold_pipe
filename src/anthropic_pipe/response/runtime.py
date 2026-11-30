@@ -181,9 +181,10 @@ class PipeStreamRuntimeSupportMethods:
             if not tito_active:
                 return default
             self._tito_discord_alert(
-                f"{self._tito_label()}: Anthropic API error: {self._tito_safe_err(exc)}"
+                f"[{self._tito_error_code(exc)}] {self._tito_label()}: "
+                f"Anthropic API error: {self._tito_safe_err(exc)}"
             )
-            return self._tito_error_text()
+            return self._tito_error_text(exc)
 
         non_retry_map: dict[type[Exception], str] = {
             RateLimitError: f"\n\n⚠️ Rate limit exceeded - maximum retries ({max_retries}) reached. Please try again later.",
@@ -500,15 +501,16 @@ class PipeStreamRuntimeSupportMethods:
         emits — that would leak the raw error into the chat.
         """
         raw = f"{type(exception).__name__}: {exception}"
-        logger.error("%s API error (mapped to Vietnamese): %s", self._tito_label(), raw)
+        code = self._tito_error_code(exception)
+        logger.error("[%s] %s API error (mapped to Vietnamese): %s", code, self._tito_label(), raw)
         self._tito_discord_alert(
-            f"{self._tito_label()}: Anthropic API error: {self._tito_safe_err(exception)}"
+            f"[{code}] {self._tito_label()}: Anthropic API error: {self._tito_safe_err(exception)}"
         )
 
         await self.emit_event(
             {
                 "type": "notification",
-                "data": {"type": "error", "content": self._tito_error_text()},
+                "data": {"type": "error", "content": self._tito_error_text(exception)},
             },
             __event_emitter__,
         )

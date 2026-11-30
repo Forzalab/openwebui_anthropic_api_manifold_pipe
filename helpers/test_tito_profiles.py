@@ -16,7 +16,9 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import logging
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -36,6 +38,7 @@ def _load(name: str, path: Path):
 
 TITO = _load("_tito_profiles", SRC / "tito.py")
 PM = TITO.PipeTitoMethods
+RUNTIME = _load("_runtime_profiles", SRC / "response" / "runtime.py")
 
 TITO_META = {"model": {"id": "tito"}}
 MIMI_META = {"model": {"id": "mimi"}}
@@ -237,6 +240,118 @@ def test_mimi_texts_on_error_and_missing_tool_paths():
     use_request(TITO_META)
     assert PM._tito_error_text() == PM.TITO_ERROR_TEXT
     assert PM._tito_missing_tool_result("tu1", "x")["content"] == PM.TITO_MISSING_TOOL_TEXT
+
+
+# ----------------------------------------------------------------- error codes
+class APIStatusError(Exception):
+    """Stand-in for anthropic.APIStatusError (carries status_code)."""
+
+    def __init__(self, message="boom", status_code=500):
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+        self.body = {}
+
+
+class AuthenticationError(APIStatusError):
+    pass
+
+
+class APIConnectionError(Exception):
+    pass
+
+
+class APITimeoutError(APIConnectionError):
+    pass
+
+
+for _cls in (APIStatusError, AuthenticationError, APIConnectionError, APITimeoutError):
+    setattr(RUNTIME, _cls.__name__, _cls)
+for _name in ("RateLimitError", "PermissionDeniedError", "NotFoundError", "BadRequestError",
+              "UnprocessableEntityError", "OverloadedError", "InternalServerError"):
+    if not hasattr(RUNTIME, _name):
+        setattr(RUNTIME, _name, type(_name, (APIStatusError,), {}))
+RUNTIME.StatusEmitter = lambda emit: SimpleNamespace()  # only used on retry paths
+
+
+class _Logs(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+class ErrPipe(PM, RUNTIME.PipeStreamRuntimeSupportMethods):
+    alerts: list = []
+
+    def __init__(self):
+        self.valves = SimpleNamespace(MAX_RETRIES=0)
+        self.events = []
+
+    @classmethod
+    def _tito_discord_alert(cls, message):
+        cls.alerts.append(message)
+
+    async def emit_event(self, event, emitter=None):
+        self.events.append(event)
+
+
+def _run_failure(meta, exc):
+    """Drive the real stream-exception path; return (chat text, notification, alert, log)."""
+    use_request(meta)
+    ErrPipe.alerts = []
+    logs = _Logs()
+    RUNTIME.logger.addHandler(logs)
+    RUNTIME.logger.setLevel(logging.DEBUG)
+    pipe = ErrPipe()
+    try:
+        ctx = SimpleNamespace(event_emitter=None, emit_event=pipe.emit_event)
+        _, _, text = asyncio.run(pipe._handle_stream_exception(exc, retry_attempts=0, request_ctx=ctx))
+    finally:
+        RUNTIME.logger.removeHandler(logs)
+    note = next(e["data"]["content"] for e in pipe.events if e["type"] == "notification")
+    assert len(ErrPipe.alerts) == 2, ErrPipe.alerts  # handle_errors + _final_suffix, same failure
+    log = next(l for l in logs.lines if "API error (mapped to Vietnamese)" in l)
+    return text, note, ErrPipe.alerts, log
+
+
+def test_error_code_401_same_in_chat_alert_and_log():
+    for meta, base, label in ((MIMI_META, MIMI_ERROR, "Mimi"), (TITO_META, PM.TITO_ERROR_TEXT, "Tito")):
+        text, note, alerts, log = _run_failure(meta, AuthenticationError("invalid x-api-key", 401))
+        m = re.fullmatch(re.escape(base) + r" \(mã lỗi: (E401-[0-9a-f]{4})\)", text)
+        assert m, text
+        code = m.group(1)
+        assert note == text
+        assert all(a.startswith(f"[{code}] {label}: Anthropic API error: ") for a in alerts), alerts
+        assert log.startswith(f"[{code}] "), log
+
+
+def test_error_code_timeout_and_connection():
+    text, _, alerts, log = _run_failure(MIMI_META, APITimeoutError("Request timed out."))
+    code = re.search(r"\(mã lỗi: (ETO-[0-9a-f]{4})\)$", text).group(1)
+    assert alerts[0].startswith(f"[{code}] ") and log.startswith(f"[{code}] ")
+    text, *_ = _run_failure(MIMI_META, APIConnectionError("Connection error."))
+    assert re.search(r"\(mã lỗi: ENET-[0-9a-f]{4}\)$", text), text
+
+
+def test_error_code_truncated_stream_and_stream_event():
+    use_request(MIMI_META)
+    trunc = RuntimeError("truncated stream, max retries exhausted")
+    text = PM._tito_error_text(trunc, "TRUNC")
+    assert re.fullmatch(re.escape(MIMI_ERROR) + r" \(mã lỗi: ETRUNC-[0-9a-f]{4}\)", text), text
+    assert PM._tito_error_code(trunc) in text  # cached: alert/log reuse the same code
+    assert PM._tito_error_code(Exception("Stream Error (overloaded_error): x")).startswith("E529-")
+    assert PM._tito_error_code(Exception("Stream Error (api_error): x")).startswith("ESTRM-")
+    assert PM._tito_error_code(ValueError("?")).startswith("EUNK-")
+    assert PM._tito_error_code(APIStatusError("x", 529)).startswith("E529-")
+
+
+def test_error_code_non_tito_unchanged():
+    use_request(OTHER_META)
+    assert PM._tito_error_text() == PM.TITO_ERROR_TEXT  # no exc -> no code suffix
+    assert not PM.TITO_ACTIVE.get()  # handle_errors only takes the Tito path when active
 
 
 # ----------------------------------------------------------------- tools file
