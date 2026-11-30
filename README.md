@@ -6,7 +6,7 @@
 
 ## 📌 Current status
 
-- **Current pipe version:** `0.12.10`
+- **Current pipe version:** `0.12.11`
 - **Recommended OpenWebUI:** `0.11+` (works from `0.9.0+`)
 - **Minimum practical OpenWebUI for good UX:** `0.8.11+`
 - **Requirements:** `pydantic>=2.0.0`, `anthropic~=2.0`, `pillow-heif>=0.18.0`
@@ -236,6 +236,9 @@ The API key valve — admin-wide and the per-user override — is encrypted befo
 ---
 
 ## 📝 Recent pipe changes
+### `v0.12.11`
+- mimi rewrite intent texts: the ready-to-send text now goes inside a fenced code block (the Conduit app only has a copy button on code blocks). en: English text in a code block, one short Vietnamese italic line saying what it means, footer "Cần bản tiếng Việt thì nói Mimi nha~". vi: Vietnamese text in a code block, footer "Cần bản tiếng Anh thì nói Mimi nha~". both: English and Vietnamese in two code blocks, at most one short Vietnamese tip line, no footer. No emoji or markdown inside the code block.
+
 ### `v0.12.10`
 - mimi rewrite intent gate: the unclear-language case no longer returns a canned question. The per-turn tag is now `<tito_intent kind="rewrite" lang="both" via="auto" .../>` and Mimi answers with both versions in one reply: English in bold, then a ready-to-send Vietnamese version in italics, then at most one short Vietnamese tip line, no language footer. The log shows `would=both` (was `would=dialog`). The follow-up `pick` question and its constant are removed. English and Vietnamese outcomes unchanged. Valve `TITO_INTENT_THRESHOLDS` keeps its `dialog` key (lower edge of the both band), so stored valve JSON keeps working.
 
