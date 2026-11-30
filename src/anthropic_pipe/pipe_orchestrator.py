@@ -168,16 +168,10 @@ class PipeOrchestratorMethods:
 
             # Mimi rewrite intent gate (TITO_INTENT_ENABLED): decide the language of a
             # write / translate request before the main call. Fails open; none = a
-            # normal turn. DIALOG returns the canned question with no Anthropic call
-            # (return only, like the budget gate: emitting a delta too shows it twice).
+            # normal turn. An unclear language gets lang="both" (English + Vietnamese in one reply).
             intent_inject_text = ""
             if self.TITO_ACTIVE.get() and not is_internal and self._tito_intent_on():
-                _intent = await self._tito_intent_gate(body, __metadata__)
-                if _intent["canned"]:
-                    return _intent["canned"]
-                intent_inject_text = _intent["inject"]
-                if _intent["messages"] is not None:
-                    body["messages"] = _intent["messages"]
+                intent_inject_text = await self._tito_intent_gate(body, __metadata__)
 
             # STEP 2: Await tools if needed
             if inspect.isawaitable(__tools__):

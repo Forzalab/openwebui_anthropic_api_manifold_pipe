@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.12.9
+version: 0.12.10
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.0, pillow-heif>=0.18.0
 environment_variables:
@@ -37,8 +37,11 @@ Supports:
 - Server-side fallback on safety refusals
 
 Changelog (older versions: CHANGELOG.md in the repository):
+v0.12.10
+- mimi rewrite intent gate: the unclear-language case no longer returns a canned question. The per-turn tag is now `<tito_intent kind="rewrite" lang="both" via="auto" .../>` and Mimi answers with both versions in one reply: English in bold, then a ready-to-send Vietnamese version in italics, then at most one short Vietnamese tip line, no language footer. The log shows `would=both` (was `would=dialog`). The follow-up `pick` question and its constant are removed. English and Vietnamese outcomes unchanged. Valve `TITO_INTENT_THRESHOLDS` keeps its `dialog` key (lower edge of the both band), so stored valve JSON keeps working.
+
 v0.12.9
-- mimi rewrite intent gate (valve `TITO_INTENT_ENABLED`, default on, Mimi only): before the main call, one typed-decisions request (ladder OpenCode jev-1.14, OpenCode gemini-decision-1, OpenRouter typesafe/jev-1.14, google/gemini-decision-1, microsoft/microsoft-decision-1.1; 0.8 s per rung, 1.5 s total, fails open) asks whether she wants a message written or translated and in which language. English or Vietnamese adds a `<tito_intent/>` line and a short instruction to the per-turn block; an unclear case returns one canned clarifying question without calling Anthropic, and her answer (one `pick` question) re-runs her earlier message. Keys: `TITO_INTENT_OPENCODE_KEY` (empty = env `OPENCODE_API_KEY`), `TITO_INTENT_OPENROUTER_KEY`; `TITO_INTENT_SKIP`, `TITO_INTENT_THRESHOLDS`. One `[intent]` log line per turn, never message text. Tito unchanged.
+- mimi rewrite intent gate (valve `TITO_INTENT_ENABLED`, default on, Mimi only): before the main call, one typed-decisions request (ladder OpenCode jev-1.14, OpenCode gemini-decision-1, OpenRouter typesafe/jev-1.14, google/gemini-decision-1, microsoft/microsoft-decision-1.1; 0.8 s per rung, 1.5 s total, fails open) asks whether she wants a message written or translated and in which language. English or Vietnamese adds a `<tito_intent/>` line and a short instruction to the per-turn block; an unclear case adds `lang="both"` (English then Vietnamese in one reply). Keys: `TITO_INTENT_OPENCODE_KEY` (empty = env `OPENCODE_API_KEY`), `TITO_INTENT_OPENROUTER_KEY`; `TITO_INTENT_SKIP`, `TITO_INTENT_THRESHOLDS`. One `[intent]` log line per turn, never message text. Tito unchanged.
 - fix: `secrets` was not imported in the compiled artifact, so the 0.12.8 error-code path raised `NameError` instead of returning the coded message.
 
 v0.12.8
@@ -1192,7 +1195,7 @@ class Pipe:
             description="Mimi only. JSON map, decision model that answered (full id such as "
             "\"typesafe/jev-1.14\", the short id after the slash, or \"default\") to thresholds: rw (rewrite "
             "at or below this = normal Mimi), ex (explicit English at or above = English), vi (Vietnamese at or "
-            "above = Vietnamese), dialog (Vietnamese above this = ask her; at or below = English).",
+            "above = Vietnamese), dialog (Vietnamese above this = both languages in one reply; at or below = English).",
         )
         ENABLE_FAST_MODE: bool = Field(
             default=False,

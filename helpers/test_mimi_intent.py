@@ -2,11 +2,9 @@
 
 Runs the built artifact's ``Pipe.pipe()`` with the HTTP layer (``urllib.request.urlopen``)
 and the Anthropic client mocked. Checks: rung 1 failing falls to rung 2; all rungs failing
-(or no key, or the skip list) means a normal turn with no canned text; rw .2 is a normal
-turn; ex .99 adds the English tag; vi .7 adds the Vietnamese tag; vi .4 returns the canned
-question without any Anthropic call; vi .1 is English; a dialog answer with pick=en runs the
-main call on her earlier message with via="dialog"; pick=other is a normal turn on her new
-message; the Tito profile never runs the gate; a hung endpoint falls back inside the budget;
+(or no key, or the skip list) means a normal turn; rw .2 is a normal
+turn; ex .99 adds the English tag; vi .7 adds the Vietnamese tag; vi .4 adds the lang="both"
+tag (Anthropic is called, no canned text); vi .1 is English; the Tito profile never runs the gate; a hung endpoint falls back inside the budget;
 request shape (body, headers, rung order), per-model thresholds and the log line (no text).
 
 Usage:
@@ -29,7 +27,6 @@ ARTIFACT = Path(__file__).resolve().parents[1] / "anthropic_pipe.py"
 OC_KEY = "oc-TEST-KEY-DO-NOT-LOG-111"
 OR_KEY = "or-TEST-KEY-DO-NOT-LOG-222"
 SECRET_TEXT = "SECRET-USER-TEXT viet giup toi mot cai thu"
-EARLIER = "SECRET-EARLIER-DRAFT viet lai giup toi cho chu nha"
 MIMI = {"model": {"id": "mimi"}, "chat_id": "chat-1"}
 TITO = {"model": {"id": "tito"}, "chat_id": "chat-2"}
 
@@ -37,7 +34,6 @@ spec = importlib.util.spec_from_file_location("_artifact_for_intent", ARTIFACT)
 AP = importlib.util.module_from_spec(spec)
 sys.modules["_artifact_for_intent"] = AP
 spec.loader.exec_module(AP)
-CANNED = AP.Pipe.TITO_INTENT_CANNED
 
 
 class Capture(logging.Handler):
@@ -89,10 +85,6 @@ class Http:
 
 def noul(rw: float, vi: float, ex: float) -> dict:
     return {"rw": {"noul": rw}, "vi": {"noul": vi}, "ex": {"noul": ex}}
-
-
-def pick(choice: str) -> dict:
-    return {"pick": {"choice": choice, "probabilities": {"en": 0.1, "vi": 0.1, "other": 0.1, choice: 0.8}}}
 
 
 class FakeStream:
@@ -164,14 +156,6 @@ def first_turn() -> list:
     return [{"role": "user", "content": SECRET_TEXT}]
 
 
-def after_canned() -> list:
-    return [
-        {"role": "user", "content": EARLIER},
-        {"role": "assistant", "content": CANNED},
-        {"role": "user", "content": "tieng Anh nha"},
-    ]
-
-
 def main() -> int:
     cap = Capture()
     AP.logger.addHandler(cap)
@@ -222,7 +206,7 @@ def main() -> int:
         assert http.calls[2]["url"] == "https://openrouter.ai/api/v1/systemone"
         assert http.calls[2]["auth"] == "Bearer " + OR_KEY
         assert http.calls[0]["state"][0] == {"role": "assistant", "content": "Chao ban nha\nBan khoe khong?"}, http.calls[0]["state"]
-        assert out != CANNED, "all rungs failing must not return the canned text"
+        assert len(sink) >= 1, "all rungs failing is a normal turn"
         assert intent_line(sink) == "", "all rungs failing must add no tag"
         assert "would=none" in [x for x in cap.lines if x.startswith("[intent]")][-1]
         assert "rung=-" in [x for x in cap.lines if x.startswith("[intent]")][-1]
@@ -276,54 +260,24 @@ def main() -> int:
         r, s = one(0.5, 0.9, 0.9)
         assert intent_line(s) == "", "rw exactly .5 is still none"
 
-        # 5. vi .4 -> canned text, Anthropic not called.
+        # 5. vi .4 -> lang="both": Anthropic is called, tag has both, no canned text, no footer.
         urllib.request.urlopen = Http({"jev-1.14": noul(0.9, 0.4, 0.1)})
         pipe, sink = make_pipe()
         out = run(pipe, first_turn())
-        assert out == CANNED and sink == [], (out, sink)
-        assert "would=dialog" in [x for x in cap.lines if x.startswith("[intent]")][-1]
-
-        # 6. Dialog answer: pick=en runs the main call on her earlier message, via="dialog".
-        http = Http({"jev-1.14": pick("en")})
-        urllib.request.urlopen = http
-        pipe, sink = make_pipe()
-        out = run(pipe, after_canned())
-        assert out != CANNED
-        assert [c["model"] for c in http.calls] == ["jev-1.14"], "call 1 must be skipped on the answer turn"
-        q = http.calls[0]["questions"]
-        assert list(q) == ["pick"] and q["pick"]["type"] == "choice", q
-        assert set(q["pick"]["criteria"]) == {"en", "vi", "other"} and q["pick"]["instructions"]
-        assert http.calls[0]["state"] == [
-            {"role": "assistant", "content": CANNED}, {"role": "user", "content": "tieng Anh nha"}]
-        assert sink and sink[0]["messages"][-1]["role"] == "user"
-        assert last_user_text(sink) == EARLIER, "main call must answer her earlier message"
-        assert all(m["content"] != CANNED for m in sink[0]["messages"])
+        assert len(sink) >= 1, "Anthropic must be called for the both band"
         tag = intent_line(sink)
-        assert 'via="dialog"' in tag and 'lang="en"' in tag, tag
-        assert "would=pick:en" in [x for x in cap.lines if x.startswith("[intent]")][-1]
-
-        # 6b. pick=vi -> Vietnamese tag, dialog.
-        urllib.request.urlopen = Http({"jev-1.14": pick("vi")})
-        pipe, sink = make_pipe()
-        run(pipe, after_canned())
-        assert 'via="dialog"' in intent_line(sink) and 'lang="vi"' in intent_line(sink)
-
-        # 7. pick=other -> normal Mimi on her new message; failure -> same.
-        urllib.request.urlopen = Http({"jev-1.14": pick("other")})
-        pipe, sink = make_pipe()
-        run(pipe, after_canned())
-        assert last_user_text(sink) == "tieng Anh nha" and intent_line(sink) == ""
-        urllib.request.urlopen = Http({})
-        pipe, sink = make_pipe()
-        out = run(pipe, after_canned())
-        assert out != CANNED and last_user_text(sink) == "tieng Anh nha" and intent_line(sink) == ""
+        assert 'kind="rewrite" lang="both" via="auto"' in tag, tag
+        assert "in **bold**" in tag and "in *italics*" in tag, tag
+        assert "nói Mimi nha" not in tag and "Bạn muốn Mimi" not in str(out), tag
+        assert "would=both" in [x for x in cap.lines if x.startswith("[intent]")][-1]
+        assert "would=dialog" not in "\n".join(cap.lines)
 
         # 8. Tito profile: the gate never runs, no HTTP.
         http = Http({"jev-1.14": noul(0.9, 0.4, 0.1)})
         urllib.request.urlopen = http
         pipe, sink = make_pipe()
         out = run(pipe, first_turn(), TITO)
-        assert http.calls == [] and out != CANNED, http.calls
+        assert http.calls == [], http.calls
         # ... and the valve off turns Mimi's gate off too.
         pipe, sink = make_pipe(TITO_INTENT_ENABLED=False)
         run(pipe, first_turn())
@@ -343,7 +297,7 @@ def main() -> int:
 
         AP.Pipe.TITO_ACTIVE.set(True)
         res, elapsed = asyncio.run(timed())
-        assert res["canned"] is None and res["inject"] == "", res
+        assert res == "", res
         assert elapsed < 1.7, f"gate took {elapsed:.2f}s"
         assert len(http.calls) <= 2, "0.8 s per rung inside a 1.5 s total allows two rungs"
         assert all(c["timeout"] <= 0.8 + 1e-6 for c in http.calls), [c["timeout"] for c in http.calls]
@@ -351,18 +305,18 @@ def main() -> int:
         # 10. Per-model thresholds, looked up by the model that answered.
         table = json.dumps({"default": {"vi": 0.65}, "gemini-decision-1": {"vi": 0.3}})
         pipe, _ = make_pipe(TITO_INTENT_THRESHOLDS=table)
-        assert pipe._tito_intent_rule(0.9, 0.4, 0.1, "jev-1.14") == "dialog"
+        assert pipe._tito_intent_rule(0.9, 0.4, 0.1, "jev-1.14") == "both"
         assert pipe._tito_intent_rule(0.9, 0.4, 0.1, "gemini-decision-1") == "vi"
         assert pipe._tito_intent_rule(0.9, 0.4, 0.1, "google/gemini-decision-1") == "vi", "short id after the slash"
         pipe, _ = make_pipe(TITO_INTENT_THRESHOLDS="not json")
         assert pipe._tito_intent_rule(0.9, 0.7, 0.1, "jev-1.14") == "vi", "bad JSON falls back to the defaults"
         pipe, _ = make_pipe()
         assert pipe._tito_intent_rule(0.4, 0.9, 0.9, "x") == "none"
-        assert pipe._tito_intent_rule(0.9, 0.25, 0.1, "x") == "en", "vi at the dialog threshold is not dialog"
+        assert pipe._tito_intent_rule(0.9, 0.25, 0.1, "x") == "en", "vi at the dialog threshold is not both"
 
         # 11. Logs never carry message text or keys.
         blob = "\n".join(cap.lines)
-        for secret in (SECRET_TEXT, EARLIER, OC_KEY, OR_KEY, "env-oc-KEY-222", "SECRET-"):
+        for secret in (SECRET_TEXT, OC_KEY, OR_KEY, "env-oc-KEY-222", "SECRET-"):
             assert secret not in blob, f"log leaked {secret!r}"
 
         # 12. Defaults of the new valves.
