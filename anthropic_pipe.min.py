@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.12.7
+version: 0.12.8
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.0, pillow-heif>=0.18.0
 environment_variables:
@@ -37,6 +37,9 @@ Supports:
 - Server-side fallback on safety refusals
 
 Changelog (older versions: CHANGELOG.md in the repository):
+v0.12.8
+- tito/mimi: every failure gets one traceable code `E<kind>-<4 hex>` (HTTP status, TO, NET, TRUNC, STRM, UNK), shown in the chat text, the Discord alert and the log line.
+
 v0.12.7
 - mimi profile thinking ON (effort low, hidden carrier).
 
@@ -7754,9 +7757,10 @@ class Pipe:
             if not tito_active:
                 return default
             self._tito_discord_alert(
-                f"{self._tito_label()}: Anthropic API error: {self._tito_safe_err(exc)}"
+                f"[{self._tito_error_code(exc)}] {self._tito_label()}: "
+                f"Anthropic API error: {self._tito_safe_err(exc)}"
             )
-            return self._tito_error_text()
+            return self._tito_error_text(exc)
 
         non_retry_map: dict[type[Exception], str] = {
             RateLimitError: f"\n\n⚠️ Rate limit exceeded - maximum retries ({max_retries}) reached. Please try again later.",
@@ -8056,15 +8060,16 @@ class Pipe:
         __event_emitter__: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ):
         raw = f"{type(exception).__name__}: {exception}"
-        logger.error("%s API error (mapped to Vietnamese): %s", self._tito_label(), raw)
+        code = self._tito_error_code(exception)
+        logger.error("[%s] %s API error (mapped to Vietnamese): %s", code, self._tito_label(), raw)
         self._tito_discord_alert(
-            f"{self._tito_label()}: Anthropic API error: {self._tito_safe_err(exception)}"
+            f"[{code}] {self._tito_label()}: Anthropic API error: {self._tito_safe_err(exception)}"
         )
 
         await self.emit_event(
             {
                 "type": "notification",
-                "data": {"type": "error", "content": self._tito_error_text()},
+                "data": {"type": "error", "content": self._tito_error_text(exception)},
             },
             __event_emitter__,
         )
@@ -8914,7 +8919,7 @@ class Pipe:
                                         stream_error, __event_emitter__
                                     )
                                     if self.TITO_ACTIVE.get():
-                                        return self._tito_error_text()
+                                        return self._tito_error_text(stream_error)
                                     return (
                                         final_text()
                                         + f"\n\nAn error occurred: {error_details}"
@@ -9193,15 +9198,21 @@ class Pipe:
 
                             continue
                         else:
+                            _trunc_exc = RuntimeError("truncated stream, max retries exhausted")
+                            _trunc_tag = (
+                                f"[{self._tito_error_code(_trunc_exc, 'TRUNC')}] "
+                                if self.TITO_ACTIVE.get()
+                                else ""
+                            )
                             logger.error(
-                                f"❌ Truncated stream: max retries ({self.valves.MAX_RETRIES}) exhausted. "
+                                f"{_trunc_tag}❌ Truncated stream: max retries ({self.valves.MAX_RETRIES}) exhausted. "
                                 f"Returning error to user."
                             )
                             if self.TITO_ACTIVE.get():
                                 self._tito_discord_alert(
-                                    f"{self._tito_label()}: truncated stream, max retries exhausted"
+                                    f"{_trunc_tag}{self._tito_label()}: truncated stream, max retries exhausted"
                                 )
-                                await request_ctx.emit_delta(self._tito_error_text())
+                                await request_ctx.emit_delta(self._tito_error_text(_trunc_exc))
                             else:
                                 await request_ctx.emit_delta(
                                     "\n\n⚠️ Die Anthropic API hat den Stream mehrfach abgebrochen "
@@ -9306,7 +9317,7 @@ class Pipe:
         except Exception as e:
             await self.handle_errors(e, __event_emitter__)
             if self.TITO_ACTIVE.get():
-                return self._tito_error_text()
+                return self._tito_error_text(e)
             return final_text()
 
         final_status = "✅ Response Complete"
@@ -9968,9 +9979,39 @@ class Pipe:
             "is_error": True,
         }
 
+    @staticmethod
+    def _tito_error_code(exc, kind: str | None = None) -> str:
+        cached = getattr(exc, "_tito_code", None)
+        if isinstance(cached, str):
+            return cached
+        if not kind:
+            status = getattr(exc, "status_code", None)
+            names = {c.__name__ for c in type(exc).__mro__}
+            if isinstance(status, int) and status > 0:
+                kind = str(status)
+            elif "OverloadedError" in names:
+                kind = "529"
+            elif "APITimeoutError" in names or isinstance(exc, TimeoutError):
+                kind = "TO"
+            elif "APIConnectionError" in names or isinstance(exc, ConnectionError):
+                kind = "NET"
+            elif str(exc).startswith("Stream Error"):
+                kind = "529" if "overloaded_error" in str(exc) else "STRM"
+            else:
+                kind = "UNK"
+        code = f"E{kind}-{secrets.token_hex(2)}"
+        try:
+            exc._tito_code = code
+        except Exception:
+            pass
+        return code
+
     @classmethod
-    def _tito_error_text(cls) -> str:
-        return cls._tito_active_profile()["error_text"]
+    def _tito_error_text(cls, exc=None, kind: str | None = None) -> str:
+        text = cls._tito_active_profile()["error_text"]
+        if exc is None:
+            return text
+        return f"{text} (mã lỗi: {cls._tito_error_code(exc, kind)})"
 
     @classmethod
     def _tito_discord_alert(cls, message: str) -> None:

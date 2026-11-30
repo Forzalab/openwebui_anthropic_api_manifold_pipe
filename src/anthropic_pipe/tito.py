@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import time
 from datetime import datetime
 
@@ -476,10 +477,49 @@ class PipeTitoMethods:
             "is_error": True,
         }
 
+    @staticmethod
+    def _tito_error_code(exc, kind: str | None = None) -> str:
+        """One traceable ``E<kind>-<4 hex>`` code per failure.
+
+        Kind is the HTTP status when known, else ``TO`` (timeout), ``NET``
+        (connection), ``STRM`` (in-stream error event; ``overloaded_error`` is
+        529) or ``UNK``; pass ``kind`` to force it (e.g. ``TRUNC``). The code is
+        cached on ``exc`` so the chat text, Discord alert and log line of one
+        failure all show the same code.
+        """
+        cached = getattr(exc, "_tito_code", None)
+        if isinstance(cached, str):
+            return cached
+        if not kind:
+            status = getattr(exc, "status_code", None)
+            names = {c.__name__ for c in type(exc).__mro__}
+            if isinstance(status, int) and status > 0:
+                kind = str(status)
+            elif "OverloadedError" in names:
+                kind = "529"
+            elif "APITimeoutError" in names or isinstance(exc, TimeoutError):
+                kind = "TO"
+            elif "APIConnectionError" in names or isinstance(exc, ConnectionError):
+                kind = "NET"
+            elif str(exc).startswith("Stream Error"):
+                kind = "529" if "overloaded_error" in str(exc) else "STRM"
+            else:
+                kind = "UNK"
+        code = f"E{kind}-{secrets.token_hex(2)}"
+        try:
+            exc._tito_code = code
+        except Exception:
+            pass
+        return code
+
     @classmethod
-    def _tito_error_text(cls) -> str:
-        """The fixed Vietnamese line shown to the user on any Tito API error."""
-        return cls._tito_active_profile()["error_text"]
+    def _tito_error_text(cls, exc=None, kind: str | None = None) -> str:
+        """The Vietnamese line shown to the user on any Tito API error, plus
+        `` (mã lỗi: <code>)`` when the failing exception is given."""
+        text = cls._tito_active_profile()["error_text"]
+        if exc is None:
+            return text
+        return f"{text} (mã lỗi: {cls._tito_error_code(exc, kind)})"
 
     @classmethod
     def _tito_discord_alert(cls, message: str) -> None:
