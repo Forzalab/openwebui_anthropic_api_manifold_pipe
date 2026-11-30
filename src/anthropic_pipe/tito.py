@@ -932,22 +932,32 @@ class PipeTitoMethods:
                 f' p_rw="{self._tito_intent_p(probs["rw"])}" p_vi="{self._tito_intent_p(probs["vi"])}"'
                 f' p_ex="{self._tito_intent_p(probs["ex"])}"'
             )
+        rules = (
+            "Only the text she will send goes inside a code block, with no emoji and no markdown inside it. "
+        )
         if lang == "both":
             return (
                 f"<tito_intent {attrs}/>\n"
                 "She asked Mimi to write or rewrite a text and it is not clear which language she wants. "
-                "Answer with both versions in one reply. First the English version in **bold**. "
-                "Then on the next line the Vietnamese version in *italics*: a ready-to-send Vietnamese "
-                "message, not just a gloss of the English. "
-                "Then at most one short Vietnamese tip line (for example a name or detail she can fill in). "
+                "Answer with both versions in one reply. Put the English text in one fenced code block "
+                "(``` with no language tag), then the Vietnamese text in a second fenced code block: "
+                "a ready-to-send Vietnamese message, not just a gloss of the English. "
+                + rules
+                + "Then add at most one short Vietnamese tip line outside the code blocks "
+                "(for example a name or detail she can fill in). "
                 "Do not ask which language she wants and do not add a footer."
             )
         name = self.TITO_INTENT_LANG_NAMES[lang]
+        gloss = (
+            "Then add one short Vietnamese line in *italics* saying what it means. " if lang == "en" else ""
+        )
         return (
             f"<tito_intent {attrs}/>\n"
-            f"She asked Mimi to write or rewrite a text. Write the text she asked for in {name}. "
-            f"Then add one short Vietnamese line saying what it says. "
-            f"Then end with this footer: {self.TITO_INTENT_FOOTERS[lang]}"
+            f"She asked Mimi to write or rewrite a text. Put the ready-to-send {name} text in a fenced "
+            f"code block (``` with no language tag). "
+            + rules
+            + gloss
+            + f"Then end with this footer: {self.TITO_INTENT_FOOTERS[lang]}"
         )
 
     def _tito_intent_log(self, chat_id, model, rung, probs, would: str, t0: float) -> None:

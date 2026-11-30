@@ -183,6 +183,8 @@ def main() -> int:
         assert 'lang="en"' in tag and 'via="auto"' in tag and 'model="gemini-decision-1"' in tag, tag
         assert 'p_rw=".94" p_vi=".20" p_ex=".02"' in tag, tag
         assert "Cần bản tiếng Việt thì nói Mimi nha~" in tag, tag
+        assert "```" in tag and "bold" not in tag and "in *italics*" in tag, tag
+        assert "no emoji and no markdown inside" in tag, tag
         line = [x for x in cap.lines if x.startswith("[intent]")][-1]
         assert re.fullmatch(
             r"\[intent\] chat=chat-1 model=gemini-decision-1 rung=2 p_rw=\.94 p_vi=\.20 p_ex=\.02 would=en ms=\d+", line
@@ -255,6 +257,7 @@ def main() -> int:
         r, s = one(0.9, 0.7, 0.1)
         tag = intent_line(s)
         assert 'lang="vi"' in tag and "Cần bản tiếng Anh thì nói Mimi nha~" in tag, tag
+        assert "```" in tag and "bold" not in tag and "italics" not in tag, tag
         r, s = one(0.9, 0.1, 0.1)
         assert 'lang="en"' in intent_line(s), intent_line(s)
         r, s = one(0.5, 0.9, 0.9)
@@ -267,7 +270,8 @@ def main() -> int:
         assert len(sink) >= 1, "Anthropic must be called for the both band"
         tag = intent_line(sink)
         assert 'kind="rewrite" lang="both" via="auto"' in tag, tag
-        assert "in **bold**" in tag and "in *italics*" in tag, tag
+        assert "```" in tag and "bold" not in tag, tag
+        assert "second fenced code block" in tag and "no emoji and no markdown inside" in tag, tag
         assert "nói Mimi nha" not in tag and "Bạn muốn Mimi" not in str(out), tag
         assert "would=both" in [x for x in cap.lines if x.startswith("[intent]")][-1]
         assert "would=dialog" not in "\n".join(cap.lines)
