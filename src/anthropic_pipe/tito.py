@@ -758,7 +758,6 @@ class PipeTitoMethods:
     )
     # Cloudflare answers 1010 to Python's default User-Agent.
     TITO_INTENT_UA = "curl/8.5.0"
-    TITO_INTENT_CANNED = "Bạn muốn Mimi viết lại bằng tiếng Anh, hay sửa câu chữ tiếng Việt cho mượt?"
     TITO_INTENT_FOOTERS = {
         "en": "Cần bản tiếng Việt thì nói Mimi nha~",
         "vi": "Cần bản tiếng Anh thì nói Mimi nha~",
@@ -772,27 +771,6 @@ class PipeTitoMethods:
         "vi": {"type": "noul", "instructions": TITO_INTENT_CONTEXT + " Question: does she clearly want the resulting text to be in VIETNAMESE (she says Vietnamese, says it is for a Vietnamese speaker, or asks only to fix Vietnamese wording)? Answer no when she does not say, because the default is English."},
         "ex": {"type": "noul", "instructions": "The user is a Vietnamese woman chatting with her helper app Mimi. The input is Mimi's last message and then her new message. Question: in her NEW message, does she explicitly ask for English (words like tieng Anh, English, dich sang tieng Anh, translate to English)?"},
     }
-    # Call 2: only when her previous message was the canned question above.
-    TITO_INTENT_PICK_CRITERIA = {
-        "en": "she wants English",
-        "vi": "she wants Vietnamese wording fixed",
-        "other": "she does not answer the question or asks something new",
-    }
-    TITO_INTENT_PICK_INSTRUCTIONS = (
-        "Context: the user is a Vietnamese woman in her 50s living in the USA. She chats with Mimi, her "
-        "personal helper app. Earlier she asked Mimi to write or rewrite a message, and it was not clear "
-        "whether she wants the result in English or wants her Vietnamese wording polished. Mimi then asked "
-        "her one question in Vietnamese: does she want Mimi to rewrite the message in English, or to fix "
-        "the wording of the Vietnamese so it reads smoothly? The input is that question from Mimi, "
-        "followed by her reply. Decide what her reply means."
-    )
-    TITO_INTENT_PICK_QUESTION = (
-        "Question: which does her reply choose? Pick en if she wants the message in English (for example "
-        "English, tieng Anh, dich sang tieng Anh, or a plain yes to the English option). Pick vi if she "
-        "wants the Vietnamese wording fixed or polished and kept in Vietnamese. Pick other if her reply "
-        "does not answer the question, or if she asks for something new."
-    )
-
     @classmethod
     def _tito_intent_clean(cls, content) -> str:
         """Plain text of a chat message for the gate: no thinking, no <details> blocks, no carrier lines."""
@@ -890,17 +868,6 @@ class PipeTitoMethods:
             out[key] = prob
         return out
 
-    @classmethod
-    def _tito_intent_parse_pick(cls, answers: dict) -> dict:
-        """{"choice": str, "p": float} for the pick answer; raises on a bad shape."""
-        item = answers["pick"]
-        choice = item["choice"]
-        if choice not in cls.TITO_INTENT_PICK_CRITERIA:
-            raise ValueError("unknown choice")
-        probs = item.get("probabilities")
-        prob = float(probs[choice]) if isinstance(probs, dict) and choice in probs else 1.0
-        return {"choice": choice, "p": prob}
-
     async def _tito_intent_ask(self, state: list, questions: dict, parse):
         """Walk the rungs, first success wins. Returns (rung, model, parsed) or None. Never raises.
 
@@ -937,7 +904,7 @@ class PipeTitoMethods:
             return None
 
     def _tito_intent_rule(self, p_rw: float, p_vi: float, p_ex: float, model: str) -> str:
-        """Locked rule: none | en | vi | dialog."""
+        """Locked rule: none | en | vi | both."""
         th = self._tito_intent_thresholds(model)
         if p_rw <= th["rw"]:
             return "none"
@@ -946,7 +913,7 @@ class PipeTitoMethods:
         if p_vi >= th["vi"]:
             return "vi"
         if p_vi > th["dialog"]:
-            return "dialog"
+            return "both"
         return "en"
 
     @staticmethod
@@ -964,6 +931,16 @@ class PipeTitoMethods:
             attrs += (
                 f' p_rw="{self._tito_intent_p(probs["rw"])}" p_vi="{self._tito_intent_p(probs["vi"])}"'
                 f' p_ex="{self._tito_intent_p(probs["ex"])}"'
+            )
+        if lang == "both":
+            return (
+                f"<tito_intent {attrs}/>\n"
+                "She asked Mimi to write or rewrite a text and it is not clear which language she wants. "
+                "Answer with both versions in one reply. First the English version in **bold**. "
+                "Then on the next line the Vietnamese version in *italics*: a ready-to-send Vietnamese "
+                "message, not just a gloss of the English. "
+                "Then at most one short Vietnamese tip line (for example a name or detail she can fill in). "
+                "Do not ask which language she wants and do not add a footer."
             )
         name = self.TITO_INTENT_LANG_NAMES[lang]
         return (
@@ -988,15 +965,12 @@ class PipeTitoMethods:
             int((time.monotonic() - t0) * 1000),
         )
 
-    async def _tito_intent_gate(self, body: dict, metadata) -> dict:
+    async def _tito_intent_gate(self, body: dict, metadata) -> str:
         """Decide the language of a rewrite request before the main call. Never raises.
 
-        Returns ``{"canned": str | None, "inject": str, "messages": list | None}``:
-        ``canned`` = return this text without calling Anthropic (DIALOG); ``inject`` = text for
-        the per-turn block ("" = normal Mimi); ``messages`` = replacement for ``body["messages"]``
-        (dialog answer turn: her earlier message is the one to answer).
+        Returns the text for the per-turn block ("" = normal Mimi): the <tito_intent/> line plus its
+        short instruction for en, vi or both.
         """
-        result = {"canned": None, "inject": "", "messages": None}
         t0 = time.monotonic()
         chat_id = (metadata or {}).get("chat_id")
         try:
@@ -1011,15 +985,13 @@ class PipeTitoMethods:
                 text = self._tito_intent_clean(messages[last_user].get("content"))[-self.TITO_INTENT_MAX_CHARS:]
             if not text:
                 self._tito_intent_log(chat_id, None, None, None, "none", t0)
-                return result
+                return ""
             prev_idx = next(
                 (i for i in range(last_user - 1, -1, -1)
                  if isinstance(messages[i], dict) and messages[i].get("role") == "assistant"),
                 None,
             )
             prev = self._tito_intent_clean(messages[prev_idx].get("content")) if prev_idx is not None else ""
-            if prev == self.TITO_INTENT_CANNED:
-                return await self._tito_intent_pick(messages, prev_idx, text, chat_id, t0, result)
             state = []
             if prev:
                 state.append({"role": "assistant", "content": prev[-self.TITO_INTENT_MAX_CHARS:]})
@@ -1030,51 +1002,16 @@ class PipeTitoMethods:
             )
             if got is None:
                 self._tito_intent_log(chat_id, None, None, None, "none", t0)
-                return result
+                return ""
             rung, model, probs = got
             would = self._tito_intent_rule(probs["rw"], probs["vi"], probs["ex"], model)
             self._tito_intent_log(chat_id, model, rung, probs, would, t0)
-            if would == "dialog":
-                result["canned"] = self.TITO_INTENT_CANNED
-            elif would in ("en", "vi"):
-                result["inject"] = self._tito_intent_tag(would, "auto", model.rsplit("/", 1)[-1], probs)
-            return result
+            if would in ("en", "vi", "both"):
+                return self._tito_intent_tag(would, "auto", model.rsplit("/", 1)[-1], probs)
+            return ""
         except Exception as exc:
             self._tito_err("intent", exc)
-            return {"canned": None, "inject": "", "messages": None}
-
-    async def _tito_intent_pick(self, messages: list, canned_idx: int, reply: str, chat_id, t0: float, result: dict) -> dict:
-        """Call 2: her reply to the canned question. en / vi re-runs her earlier message; else normal."""
-        earlier = next(
-            (i for i in range(canned_idx - 1, -1, -1)
-             if isinstance(messages[i], dict) and messages[i].get("role") == "user"),
-            None,
-        )
-        if earlier is None or not self._tito_intent_clean(messages[earlier].get("content")):
-            self._tito_intent_log(chat_id, None, None, None, "pick:other", t0)
-            return result
-        state = [
-            {"role": "assistant", "content": self.TITO_INTENT_CANNED},
-            {"role": "user", "content": reply},
-        ]
-        questions = {
-            "pick": {
-                "type": "choice",
-                "instructions": self.TITO_INTENT_PICK_INSTRUCTIONS,
-                "question": self.TITO_INTENT_PICK_QUESTION,
-                "criteria": self.TITO_INTENT_PICK_CRITERIA,
-            }
-        }
-        got = await self._tito_intent_ask(state, questions, self._tito_intent_parse_pick)
-        if got is None:
-            self._tito_intent_log(chat_id, None, None, None, "pick:other", t0)
-            return result
-        rung, model, pick = got
-        self._tito_intent_log(chat_id, model, rung, None, "pick:" + pick["choice"], t0)
-        if pick["choice"] in ("en", "vi"):
-            result["inject"] = self._tito_intent_tag(pick["choice"], "dialog", model.rsplit("/", 1)[-1], None)
-            result["messages"] = list(messages[: earlier + 1])
-        return result
+            return ""
 
     def _tito_log_fingerprint(self, payload: dict, metadata) -> None:
         """Log one fingerprint line per turn; warn + Discord on tools/system drift."""
