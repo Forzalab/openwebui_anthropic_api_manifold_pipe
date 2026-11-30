@@ -82,6 +82,7 @@ class PipeTitoMethods:
         "guard": True,            # output guard (_tito_output_guard) on
         "decide": True,           # TITO_DECIDE shadow / inject / pure_vn on
         "injects": False,         # mimi goose / bear one-turn injections (_tito_mimi_inject) off
+        "intent": False,          # mimi rewrite intent gate (_tito_intent_gate) off
         "thinking": True,         # extended thinking on (TITO_CONFIG thinking)
         "hide_thinking": False,   # True: thinking rides an invisible carrier, never a <details>
         "vn_reminder_valve": "TITO_VN_REMINDER",
@@ -107,6 +108,7 @@ class PipeTitoMethods:
             "guard": False,
             "decide": False,
             "injects": True,
+            "intent": True,
             # 2026-11-26 Tony: thinking ON again at effort low (latency bench); hide_thinking keeps it invisible.
             "thinking": True,
             # 2026-11-23 Tony: "low effort, she wants fast" (Haiku 5.5, thinking off).
@@ -739,6 +741,340 @@ class PipeTitoMethods:
         except Exception as e:
             self._tito_err("mimi_inject", e)
             return ""
+
+    # TITO_INTENT (Mimi only): rewrite intent gate. Before the main call, one typed-decisions
+    # request asks three yes/no questions about her new message (rw: wants a text written,
+    # vi: clearly wants Vietnamese, ex: explicitly asks for English). Ladder, request body and
+    # response shape are the same as `ow decide` in the brain scripts; first success wins.
+    TITO_INTENT_OPENCODE_URL = "https://opencode.ai/inference/go/systemone/v1/systemone"
+    TITO_INTENT_OPENROUTER_URL = "https://openrouter.ai/api/v1/systemone"
+    # (host, model id, url); rung numbers are 1-based positions (TITO_INTENT_SKIP).
+    TITO_INTENT_RUNGS = (
+        ("opencode", "jev-1.14", TITO_INTENT_OPENCODE_URL),
+        ("opencode", "gemini-decision-1", TITO_INTENT_OPENCODE_URL),
+        ("openrouter", "typesafe/jev-1.14", TITO_INTENT_OPENROUTER_URL),
+        ("openrouter", "google/gemini-decision-1", TITO_INTENT_OPENROUTER_URL),
+        ("openrouter", "microsoft/microsoft-decision-1.1", TITO_INTENT_OPENROUTER_URL),
+    )
+    # Cloudflare answers 1010 to Python's default User-Agent.
+    TITO_INTENT_UA = "curl/8.5.0"
+    TITO_INTENT_CANNED = "Bạn muốn Mimi viết lại bằng tiếng Anh, hay sửa câu chữ tiếng Việt cho mượt?"
+    TITO_INTENT_FOOTERS = {
+        "en": "Cần bản tiếng Việt thì nói Mimi nha~",
+        "vi": "Cần bản tiếng Anh thì nói Mimi nha~",
+    }
+    TITO_INTENT_LANG_NAMES = {"en": "English", "vi": "Vietnamese"}
+    TITO_INTENT_DEFAULT_THRESHOLDS = {"rw": 0.5, "ex": 0.5, "vi": 0.65, "dialog": 0.25}
+    TITO_INTENT_MAX_CHARS = 4000
+    TITO_INTENT_CONTEXT = "Context: the user is Ngan, a Vietnamese woman in her 50s living in the USA. She writes Vietnamese well but cannot write English. The assistant is Mimi, her personal helper app. Mimi's answers are in Vietnamese unless she asks for a text to send to someone. When she asks Mimi to write, reply, rewrite or translate a message, it is usually for English-speaking people in the USA (doctors, pharmacy staff, landlord, employers, US friends), so the default output language is English. Only sometimes she writes to Vietnamese-speaking family or friends and wants Vietnamese. Vietnamese pronouns like anh, em, chi, co in her draft are her habit and do NOT show that the reader speaks Vietnamese. The input is the last assistant message followed by her new message."
+    TITO_INTENT_QUESTIONS = {
+        "rw": {"type": "noul", "instructions": TITO_INTENT_CONTEXT + " Question: in her new message, is she asking the assistant to write, rewrite, translate, polish or edit a message or text (for her to send or use)? Answer yes also when she pastes a draft and asks to 'write it for me'. Answer no for normal chat, questions, photo edits, or code."},
+        "vi": {"type": "noul", "instructions": TITO_INTENT_CONTEXT + " Question: does she clearly want the resulting text to be in VIETNAMESE (she says Vietnamese, says it is for a Vietnamese speaker, or asks only to fix Vietnamese wording)? Answer no when she does not say, because the default is English."},
+        "ex": {"type": "noul", "instructions": "The user is a Vietnamese woman chatting with her helper app Mimi. The input is Mimi's last message and then her new message. Question: in her NEW message, does she explicitly ask for English (words like tieng Anh, English, dich sang tieng Anh, translate to English)?"},
+    }
+    # Call 2: only when her previous message was the canned question above.
+    TITO_INTENT_PICK_CRITERIA = {
+        "en": "she wants English",
+        "vi": "she wants Vietnamese wording fixed",
+        "other": "she does not answer the question or asks something new",
+    }
+    TITO_INTENT_PICK_INSTRUCTIONS = (
+        "Context: the user is a Vietnamese woman in her 50s living in the USA. She chats with Mimi, her "
+        "personal helper app. Earlier she asked Mimi to write or rewrite a message, and it was not clear "
+        "whether she wants the result in English or wants her Vietnamese wording polished. Mimi then asked "
+        "her one question in Vietnamese: does she want Mimi to rewrite the message in English, or to fix "
+        "the wording of the Vietnamese so it reads smoothly? The input is that question from Mimi, "
+        "followed by her reply. Decide what her reply means."
+    )
+    TITO_INTENT_PICK_QUESTION = (
+        "Question: which does her reply choose? Pick en if she wants the message in English (for example "
+        "English, tieng Anh, dich sang tieng Anh, or a plain yes to the English option). Pick vi if she "
+        "wants the Vietnamese wording fixed or polished and kept in Vietnamese. Pick other if her reply "
+        "does not answer the question, or if she asks for something new."
+    )
+
+    @classmethod
+    def _tito_intent_clean(cls, content) -> str:
+        """Plain text of a chat message for the gate: no thinking, no <details> blocks, no carrier lines."""
+        import re as _re
+
+        if isinstance(content, list):
+            content = "\n".join(
+                str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text"
+            )
+        if not isinstance(content, str):
+            return ""
+        text = _re.sub(r"<details[^>]*>.*?</details>", "", content, flags=_re.S | _re.I)
+        text = _re.sub(r"<think(?:ing)?>.*?</think(?:ing)?>", "", text, flags=_re.S | _re.I)
+        text = _re.sub(r"<think(?:ing)?>.*\Z", "", text, flags=_re.S | _re.I)
+        text = "\n".join(line for line in text.split("\n") if "[anthropic-hidden" not in line)
+        return text.strip()
+
+    def _tito_intent_on(self) -> bool:
+        """True when the profile has the gate and the valve is on."""
+        return self._tito_profile_flag("intent") and bool(getattr(self.valves, "TITO_INTENT_ENABLED", True))
+
+    # Env fallbacks per rung host, tried in order when the valve is empty.
+    TITO_INTENT_KEY_ENV = {
+        "opencode": ("TITO_INTENT_OPENCODE_KEY", "OPENCODE_API_KEY"),
+        "openrouter": ("TITO_INTENT_OPENROUTER_KEY",),
+    }
+
+    def _tito_intent_key(self, host: str) -> str:
+        """Plaintext key for a rung host: the valve, else the env fallbacks, else "". Never logged."""
+        try:
+            key = decrypt_valve_secret(getattr(self.valves, "TITO_INTENT_" + host.upper() + "_KEY", "") or "").strip()
+        except Exception:
+            key = ""
+        for name in self.TITO_INTENT_KEY_ENV.get(host, ()):
+            if key:
+                break
+            key = os.environ.get(name, "").strip()
+        return key
+
+    def _tito_intent_skip(self) -> set:
+        """Rung numbers in TITO_INTENT_SKIP ("1,3")."""
+        raw = str(getattr(self.valves, "TITO_INTENT_SKIP", "") or "")
+        return {int(x) for x in raw.replace(" ", "").split(",") if x.isdigit()}
+
+    def _tito_intent_thresholds(self, model: str) -> dict:
+        """Thresholds for the model that answered: "default", then the short id, then the full id."""
+        th = dict(self.TITO_INTENT_DEFAULT_THRESHOLDS)
+        try:
+            table = json.loads(str(getattr(self.valves, "TITO_INTENT_THRESHOLDS", "") or "{}"))
+            if not isinstance(table, dict):
+                table = {}
+        except Exception:
+            table = {}
+        for key in ("default", (model or "").rsplit("/", 1)[-1], model):
+            entry = table.get(key) if key else None
+            if isinstance(entry, dict):
+                for name in th:
+                    try:
+                        th[name] = float(entry[name])
+                    except Exception:
+                        pass
+        return th
+
+    @classmethod
+    def _tito_intent_post(cls, url: str, api_key: str, body: dict, timeout_s: float) -> dict:
+        """Blocking POST of one decision request; returns the ``answers`` object. Runs in a thread."""
+        import urllib.request as _ur
+
+        req = _ur.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": "Bearer " + api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": cls.TITO_INTENT_UA,
+            },
+        )
+        with _ur.urlopen(req, timeout=timeout_s) as resp:
+            data = json.loads(resp.read())
+        answers = data["answers"]
+        if not isinstance(answers, dict):
+            raise ValueError("no answers object")
+        return answers
+
+    @staticmethod
+    def _tito_intent_parse_noul(answers: dict, keys) -> dict:
+        """{key: float in 0..1} for noul answers; raises when one is missing or out of range."""
+        out = {}
+        for key in keys:
+            prob = float(answers[key]["noul"])
+            if not 0.0 <= prob <= 1.0:
+                raise ValueError("probability out of range")
+            out[key] = prob
+        return out
+
+    @classmethod
+    def _tito_intent_parse_pick(cls, answers: dict) -> dict:
+        """{"choice": str, "p": float} for the pick answer; raises on a bad shape."""
+        item = answers["pick"]
+        choice = item["choice"]
+        if choice not in cls.TITO_INTENT_PICK_CRITERIA:
+            raise ValueError("unknown choice")
+        probs = item.get("probabilities")
+        prob = float(probs[choice]) if isinstance(probs, dict) and choice in probs else 1.0
+        return {"choice": choice, "p": prob}
+
+    async def _tito_intent_ask(self, state: list, questions: dict, parse):
+        """Walk the rungs, first success wins. Returns (rung, model, parsed) or None. Never raises.
+
+        Per-rung timeout TITO_INTENT_RUNG_TIMEOUT_MS, total TITO_INTENT_TOTAL_TIMEOUT_MS. A rung with
+        no key, in the skip list, or that errors / times out / answers badly goes to the next one.
+        """
+        import asyncio as _aio
+
+        try:
+            rung_s = max(0.1, int(getattr(self.valves, "TITO_INTENT_RUNG_TIMEOUT_MS", 800) or 800) / 1000)
+            total_s = max(0.1, int(getattr(self.valves, "TITO_INTENT_TOTAL_TIMEOUT_MS", 1500) or 1500) / 1000)
+            skip = self._tito_intent_skip()
+            t0 = time.monotonic()
+            for n, (host, model, url) in enumerate(self.TITO_INTENT_RUNGS, 1):
+                if n in skip:
+                    continue
+                key = self._tito_intent_key(host)
+                if not key:
+                    continue
+                remaining = min(rung_s, total_s - (time.monotonic() - t0))
+                if remaining <= 0.05:
+                    break
+                body = {"model": model, "state": state, "questions": questions}
+                try:
+                    answers = await _aio.wait_for(
+                        _aio.to_thread(self._tito_intent_post, url, key, body, remaining), remaining
+                    )
+                    return n, model, parse(answers)
+                except Exception:
+                    # Silent on purpose: the [intent] line shows the rung that answered, or "-".
+                    continue
+            return None
+        except Exception:
+            return None
+
+    def _tito_intent_rule(self, p_rw: float, p_vi: float, p_ex: float, model: str) -> str:
+        """Locked rule: none | en | vi | dialog."""
+        th = self._tito_intent_thresholds(model)
+        if p_rw <= th["rw"]:
+            return "none"
+        if p_ex >= th["ex"]:
+            return "en"
+        if p_vi >= th["vi"]:
+            return "vi"
+        if p_vi > th["dialog"]:
+            return "dialog"
+        return "en"
+
+    @staticmethod
+    def _tito_intent_p(value) -> str:
+        """Probability as ".94" (two digits, no leading zero); "-" when absent."""
+        if value is None:
+            return "-"
+        text = f"{float(value):.2f}"
+        return text[1:] if text.startswith("0") else text
+
+    def _tito_intent_tag(self, lang: str, via: str, model: str, probs) -> str:
+        """The per-turn block text: the <tito_intent/> line plus the short instruction."""
+        attrs = f'kind="rewrite" lang="{lang}" via="{via}" model="{model}"'
+        if probs:
+            attrs += (
+                f' p_rw="{self._tito_intent_p(probs["rw"])}" p_vi="{self._tito_intent_p(probs["vi"])}"'
+                f' p_ex="{self._tito_intent_p(probs["ex"])}"'
+            )
+        name = self.TITO_INTENT_LANG_NAMES[lang]
+        return (
+            f"<tito_intent {attrs}/>\n"
+            f"She asked Mimi to write or rewrite a text. Write the text she asked for in {name}. "
+            f"Then add one short Vietnamese line saying what it says. "
+            f"Then end with this footer: {self.TITO_INTENT_FOOTERS[lang]}"
+        )
+
+    def _tito_intent_log(self, chat_id, model, rung, probs, would: str, t0: float) -> None:
+        """The one [intent] line per turn. Ids, scores and the outcome only, never message text."""
+        probs = probs or {}
+        logger.info(
+            "[intent] chat=%s model=%s rung=%s p_rw=%s p_vi=%s p_ex=%s would=%s ms=%d",
+            chat_id or "-",
+            model or "-",
+            rung if rung else "-",
+            self._tito_intent_p(probs.get("rw")),
+            self._tito_intent_p(probs.get("vi")),
+            self._tito_intent_p(probs.get("ex")),
+            would,
+            int((time.monotonic() - t0) * 1000),
+        )
+
+    async def _tito_intent_gate(self, body: dict, metadata) -> dict:
+        """Decide the language of a rewrite request before the main call. Never raises.
+
+        Returns ``{"canned": str | None, "inject": str, "messages": list | None}``:
+        ``canned`` = return this text without calling Anthropic (DIALOG); ``inject`` = text for
+        the per-turn block ("" = normal Mimi); ``messages`` = replacement for ``body["messages"]``
+        (dialog answer turn: her earlier message is the one to answer).
+        """
+        result = {"canned": None, "inject": "", "messages": None}
+        t0 = time.monotonic()
+        chat_id = (metadata or {}).get("chat_id")
+        try:
+            messages = body.get("messages") or []
+            last_user = next(
+                (i for i in range(len(messages) - 1, -1, -1)
+                 if isinstance(messages[i], dict) and messages[i].get("role") == "user"),
+                None,
+            )
+            text = ""
+            if last_user is not None:
+                text = self._tito_intent_clean(messages[last_user].get("content"))[-self.TITO_INTENT_MAX_CHARS:]
+            if not text:
+                self._tito_intent_log(chat_id, None, None, None, "none", t0)
+                return result
+            prev_idx = next(
+                (i for i in range(last_user - 1, -1, -1)
+                 if isinstance(messages[i], dict) and messages[i].get("role") == "assistant"),
+                None,
+            )
+            prev = self._tito_intent_clean(messages[prev_idx].get("content")) if prev_idx is not None else ""
+            if prev == self.TITO_INTENT_CANNED:
+                return await self._tito_intent_pick(messages, prev_idx, text, chat_id, t0, result)
+            state = []
+            if prev:
+                state.append({"role": "assistant", "content": prev[-self.TITO_INTENT_MAX_CHARS:]})
+            state.append({"role": "user", "content": text})
+            keys = ("rw", "vi", "ex")
+            got = await self._tito_intent_ask(
+                state, self.TITO_INTENT_QUESTIONS, lambda a: self._tito_intent_parse_noul(a, keys)
+            )
+            if got is None:
+                self._tito_intent_log(chat_id, None, None, None, "none", t0)
+                return result
+            rung, model, probs = got
+            would = self._tito_intent_rule(probs["rw"], probs["vi"], probs["ex"], model)
+            self._tito_intent_log(chat_id, model, rung, probs, would, t0)
+            if would == "dialog":
+                result["canned"] = self.TITO_INTENT_CANNED
+            elif would in ("en", "vi"):
+                result["inject"] = self._tito_intent_tag(would, "auto", model.rsplit("/", 1)[-1], probs)
+            return result
+        except Exception as exc:
+            self._tito_err("intent", exc)
+            return {"canned": None, "inject": "", "messages": None}
+
+    async def _tito_intent_pick(self, messages: list, canned_idx: int, reply: str, chat_id, t0: float, result: dict) -> dict:
+        """Call 2: her reply to the canned question. en / vi re-runs her earlier message; else normal."""
+        earlier = next(
+            (i for i in range(canned_idx - 1, -1, -1)
+             if isinstance(messages[i], dict) and messages[i].get("role") == "user"),
+            None,
+        )
+        if earlier is None or not self._tito_intent_clean(messages[earlier].get("content")):
+            self._tito_intent_log(chat_id, None, None, None, "pick:other", t0)
+            return result
+        state = [
+            {"role": "assistant", "content": self.TITO_INTENT_CANNED},
+            {"role": "user", "content": reply},
+        ]
+        questions = {
+            "pick": {
+                "type": "choice",
+                "instructions": self.TITO_INTENT_PICK_INSTRUCTIONS,
+                "question": self.TITO_INTENT_PICK_QUESTION,
+                "criteria": self.TITO_INTENT_PICK_CRITERIA,
+            }
+        }
+        got = await self._tito_intent_ask(state, questions, self._tito_intent_parse_pick)
+        if got is None:
+            self._tito_intent_log(chat_id, None, None, None, "pick:other", t0)
+            return result
+        rung, model, pick = got
+        self._tito_intent_log(chat_id, model, rung, None, "pick:" + pick["choice"], t0)
+        if pick["choice"] in ("en", "vi"):
+            result["inject"] = self._tito_intent_tag(pick["choice"], "dialog", model.rsplit("/", 1)[-1], None)
+            result["messages"] = list(messages[: earlier + 1])
+        return result
 
     def _tito_log_fingerprint(self, payload: dict, metadata) -> None:
         """Log one fingerprint line per turn; warn + Discord on tools/system drift."""

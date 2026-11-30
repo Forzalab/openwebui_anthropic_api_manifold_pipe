@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.12.8
+version: 0.12.9
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.0, pillow-heif>=0.18.0
 environment_variables:
@@ -37,6 +37,10 @@ Supports:
 - Server-side fallback on safety refusals
 
 Changelog (older versions: CHANGELOG.md in the repository):
+v0.12.9
+- mimi rewrite intent gate (valve `TITO_INTENT_ENABLED`, default on, Mimi only): before the main call, one typed-decisions request (ladder OpenCode jev-1.14, OpenCode gemini-decision-1, OpenRouter typesafe/jev-1.14, google/gemini-decision-1, microsoft/microsoft-decision-1.1; 0.8 s per rung, 1.5 s total, fails open) asks whether she wants a message written or translated and in which language. English or Vietnamese adds a `<tito_intent/>` line and a short instruction to the per-turn block; an unclear case returns one canned clarifying question without calling Anthropic, and her answer (one `pick` question) re-runs her earlier message. Keys: `TITO_INTENT_OPENCODE_KEY` (empty = env `OPENCODE_API_KEY`), `TITO_INTENT_OPENROUTER_KEY`; `TITO_INTENT_SKIP`, `TITO_INTENT_THRESHOLDS`. One `[intent]` log line per turn, never message text. Tito unchanged.
+- fix: `secrets` was not imported in the compiled artifact, so the 0.12.8 error-code path raised `NameError` instead of returning the coded message.
+
 v0.12.8
 - tito/mimi: every failure gets one traceable code `E<kind>-<4 hex>` (HTTP status, TO, NET, TRUNC, STRM, UNK), shown in the chat text, the Discord alert and the log line.
 
@@ -118,6 +122,7 @@ import base64
 import traceback
 import inspect
 import hashlib
+import secrets
 from datetime import datetime
 from collections.abc import Awaitable
 import asyncio
@@ -1143,6 +1148,51 @@ class Pipe:
             description="Tito only. Needs TITO_DECIDE. Awaits the input flags before the main call (up to "
             "TITO_DECIDE_TIMEOUT_MS) and adds one line per flag that passes its threshold to the per-turn "
             "block, after the cache breakpoints. Timeout or regex fallback adds nothing. Off = log only.",
+        )
+        TITO_INTENT_ENABLED: bool = Field(
+            default=True,
+            description="Mimi only. Rewrite intent gate: before the main call, ask the decision ladder whether "
+            "she wants a message written or translated, and in which language. Fails open. Needs at least "
+            "one TITO_INTENT key. Off = no call.",
+        )
+        TITO_INTENT_OPENCODE_KEY: EncryptedStr = Field(
+            default="",
+            description="Mimi only. OpenCode key for the intent gate rungs 1 and 2. Empty = env "
+            "TITO_INTENT_OPENCODE_KEY, then env OPENCODE_API_KEY; still empty = those rungs are skipped. Stored encrypted when "
+            "WEBUI_SECRET_KEY is set. Never logged.",
+        )
+        TITO_INTENT_OPENROUTER_KEY: EncryptedStr = Field(
+            default="",
+            description="Mimi only. OpenRouter key for the intent gate rungs 3 to 5. Empty = env "
+            "TITO_INTENT_OPENROUTER_KEY; still empty = those rungs are skipped. Stored encrypted when "
+            "WEBUI_SECRET_KEY is set. Never logged.",
+        )
+        TITO_INTENT_SKIP: str = Field(
+            default="",
+            description="Mimi only. Comma-separated rung numbers the intent gate skips, e.g. \"1,3\". "
+            "Rungs: 1 OpenCode jev-1.14, 2 OpenCode gemini-decision-1, 3 OpenRouter typesafe/jev-1.14, "
+            "4 OpenRouter google/gemini-decision-1, 5 OpenRouter microsoft/microsoft-decision-1.1.",
+        )
+        TITO_INTENT_RUNG_TIMEOUT_MS: int = Field(
+            default=800,
+            ge=100,
+            description="Mimi only. Timeout in milliseconds per rung of the intent gate.",
+        )
+        TITO_INTENT_TOTAL_TIMEOUT_MS: int = Field(
+            default=1500,
+            ge=100,
+            description="Mimi only. Total budget in milliseconds for the intent gate (all rungs of one call). "
+            "When it runs out the turn proceeds as a normal Mimi turn.",
+        )
+        TITO_INTENT_THRESHOLDS: str = Field(
+            default='{"default": {"rw": 0.5, "ex": 0.5, "vi": 0.65, "dialog": 0.25}, '
+            '"jev-1.14": {"rw": 0.5, "ex": 0.5, "vi": 0.65, "dialog": 0.25}, '
+            '"gemini-decision-1": {"rw": 0.5, "ex": 0.5, "vi": 0.65, "dialog": 0.25}, '
+            '"microsoft-decision-1.1": {"rw": 0.5, "ex": 0.5, "vi": 0.65, "dialog": 0.25}}',
+            description="Mimi only. JSON map, decision model that answered (full id such as "
+            "\"typesafe/jev-1.14\", the short id after the slash, or \"default\") to thresholds: rw (rewrite "
+            "at or below this = normal Mimi), ex (explicit English at or above = English), vi (Vietnamese at or "
+            "above = Vietnamese), dialog (Vietnamese above this = ask her; at or below = English).",
         )
         ENABLE_FAST_MODE: bool = Field(
             default=False,

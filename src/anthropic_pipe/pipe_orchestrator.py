@@ -166,6 +166,19 @@ class PipeOrchestratorMethods:
                             f"{self._tito_label()}: soft budget cap reached (${_spend:.2f} USD) for {_month_key}"
                         )
 
+            # Mimi rewrite intent gate (TITO_INTENT_ENABLED): decide the language of a
+            # write / translate request before the main call. Fails open; none = a
+            # normal turn. DIALOG returns the canned question with no Anthropic call
+            # (return only, like the budget gate: emitting a delta too shows it twice).
+            intent_inject_text = ""
+            if self.TITO_ACTIVE.get() and not is_internal and self._tito_intent_on():
+                _intent = await self._tito_intent_gate(body, __metadata__)
+                if _intent["canned"]:
+                    return _intent["canned"]
+                intent_inject_text = _intent["inject"]
+                if _intent["messages"] is not None:
+                    body["messages"] = _intent["messages"]
+
             # STEP 2: Await tools if needed
             if inspect.isawaitable(__tools__):
                 __tools__ = await __tools__
@@ -429,8 +442,11 @@ class PipeOrchestratorMethods:
                     ):
                         _mimi_inject = await self._tito_mimi_inject(payload_for_stream, __metadata__, __user__)
                         tito_inject_text = "\n\n".join(part for part in (tito_inject_text, _mimi_inject) if part)
+                    # Mimi intent gate: the <tito_intent/> line joins the same slot, iteration 1 only.
+                    if self.TITO_ACTIVE.get() and tool_loop_iteration == 1 and intent_inject_text:
+                        tito_inject_text = "\n\n".join(part for part in (tito_inject_text, intent_inject_text) if part)
                     if self.TITO_ACTIVE.get() and tool_loop_iteration == 1:
-                        vn_reminder_state = self._tito_vn_reminder_apply(payload_for_stream, tito_inject_text)
+                        vn_reminder_state =self._tito_vn_reminder_apply(payload_for_stream, tito_inject_text)
                     # Dump the full (stripped) outgoing payload so we can audit
                     # cache_control placement, tool list, message order and byte
                     # drift across turns without logging megabytes of base64.
