@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.12.11
+version: 0.12.12
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.0, pillow-heif>=0.18.0
 environment_variables:
@@ -37,6 +37,9 @@ Supports:
 - Server-side fallback on safety refusals
 
 Changelog (older versions: CHANGELOG.md in the repository):
+v0.12.12
+- Claude Sonnet 5.6 (`claude-sonnet-5-6`): price row (2 / 10 / cache read 0.10 USD per MTok), 1M context, 128k output, valid advisors. Thinking cannot be turned off on this model (`disabled` and `between_tools` both 400), so "off" becomes effort `low`, as on Opus 5.5; forced `tool_choice` is degraded to auto.
+
 v0.12.11
 - mimi rewrite intent texts: the ready-to-send text now goes inside a fenced code block (the Conduit app only has a copy button on code blocks). en: English text in a code block, one short Vietnamese italic line saying what it means, footer "Cần bản tiếng Việt thì nói Mimi nha~". vi: Vietnamese text in a code block, footer "Cần bản tiếng Anh thì nói Mimi nha~". both: English and Vietnamese in two code blocks, at most one short Vietnamese tip line, no footer. No emoji or markdown inside the code block.
 
@@ -841,6 +844,7 @@ class Pipe:
     # live API value always wins for direct Anthropic. Keyed by base (suffix-stripped) id.
     MODEL_MAX_TOKENS_FALLBACK = {
         "claude-opus-5-5": 128000,
+        "claude-sonnet-5-6": 128000,
         "claude-sonnet-5-5": 128000,
         "claude-opus-5": 128000,
         "claude-opus-4-8": 128000,
@@ -868,6 +872,7 @@ class Pipe:
     # and Opus 4.5 are the 200k exceptions and stay on the generic default.
     MODEL_CONTEXT_LENGTH_FALLBACK = {
         "claude-opus-5-5": 1000000,
+        "claude-sonnet-5-6": 1000000,
         "claude-sonnet-5-5": 1000000,
         "claude-opus-5": 1000000,
         "claude-sonnet-5": 1000000,
@@ -968,6 +973,21 @@ class Pipe:
             # Opus 5 runs with thinking ON unless thinking:{"type":"disabled"}
             # is sent explicitly. Disabling is rejected at effort xhigh/max.
             "thinking_on_by_default": True,
+        },
+        "claude-sonnet-5-6": {
+            "supports_dynamic_filtering": True,
+            "supports_compaction": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "supports_effort": True,
+            "supports_effort_xhigh": True,
+            "supports_effort_max": True,
+            "supports_structured_outputs": True,
+            # thinking "disabled" and "between_tools" both 400; effort is the
+            # only control (same rule as Opus 5.5).
+            "thinking_always_on": True,
+            # tool_choice "tool" / "any" 400 on this model; only auto / none.
+            "supports_forced_tool_choice": False,
         },
         "claude-sonnet-5-5": {
             "supports_dynamic_filtering": True,

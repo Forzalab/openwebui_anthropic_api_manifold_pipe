@@ -40,6 +40,7 @@ class ModelPricing:
             "fast_input": 8.0,
             "fast_output": 40.0,
         },
+        "claude-sonnet-5-6": {"input": 2.0, "output": 10.0, "cache_read": 0.10},
         "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.10},
         "claude-haiku-5-5": {
             "input": 0.10,
